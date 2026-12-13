@@ -9,6 +9,7 @@ import {
 } from "./usage-contract.js";
 import { z } from "zod";
 import { glavnayaContract } from "./glavnaya-contract.js";
+import { periodLabel, resetsLabel } from "./labels.js";
 
 const poolAccounts = z.array(
   z
@@ -36,66 +37,6 @@ async function snapshotEntry(provider: string, email: string | null) {
   } catch {
     return null;
   }
-}
-
-function period(entry: any) {
-  if (!entry) return null;
-  try {
-    const status = entry?.status;
-    if (status === "past_due" || status === "unpaid")
-      return "⛔ оплата не прошла — доступ на паузе";
-    if (status === "canceled" || status === "incomplete_expired")
-      return "⛔ подписка отменена";
-    if (typeof status === "string" && status !== "active" && status !== "trialing")
-      return "⚠️ статус подписки: " + status;
-    const until = entry?.paidUntil;
-    if (typeof until !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(until))
-      return null;
-    const date = new Date(until + "T00:00:00Z");
-    const today = new Date().toLocaleDateString("sv-SE");
-    if (
-      date.toISOString().slice(0, 10) !== until ||
-      until < today
-    )
-      return null;
-    const daysLeft = (date.getTime() - Date.parse(today + "T00:00:00Z")) / 86400000;
-    const label = date.toLocaleDateString("ru-RU", {
-      day: "numeric",
-      month: "short",
-      year: "numeric",
-      timeZone: "UTC",
-    });
-    return (daysLeft <= 7 ? "🟡 " : "") + "оплачено до " + label;
-  } catch {
-    return null;
-  }
-}
-
-// Free Codex limit resets: how many are left and when the nearest one burns.
-function resets(entry: any) {
-  const list = Array.isArray(entry?.resets) ? entry.resets : null;
-  if (!list) return null;
-  const now = Date.now();
-  const alive = list
-    .map((iso: unknown) => (typeof iso === "string" ? Date.parse(iso) : NaN))
-    .filter((t: number) => Number.isFinite(t) && t > now)
-    .sort((a: number, b: number) => a - b);
-  if (alive.length === 0) return null;
-  const nearest = alive[0];
-  const label = new Date(nearest).toLocaleDateString("ru-RU", {
-    day: "numeric",
-    month: "short",
-  });
-  // Yellow 5 days before a reset burns, orange 3 days before.
-  const left = nearest - now;
-  const mark = left <= 3 * 86400000 ? "🟠 " : left <= 5 * 86400000 ? "🟡 " : "";
-  return (
-    mark +
-    "сбросов: " +
-    alive.length +
-    (alive.length === 1 ? ", сгорит " : ", ближайший сгорит ") +
-    label
-  );
 }
 
 export default function register(bb: BbPluginApi) {
@@ -134,6 +75,9 @@ export default function register(bb: BbPluginApi) {
       const all = await poolList();
       const chosen = all.find((a) => a.id === accountId);
       if (!chosen) throw new Error("Аккаунт не найден в пуле");
+      // Only an account the user already switched on can become the main one;
+      // switching accounts on and off stays in Account Pooler's settings.
+      if (!chosen.enabled) throw new Error("Аккаунт выключен в Account Pooler — сначала включите его там");
       const same = all.filter((a) => a.provider === chosen.provider);
       await bb.sdk.plugins.callRpc({
         pluginId: "account-pool",
@@ -144,14 +88,6 @@ export default function register(bb: BbPluginApi) {
         },
         outputSchema: z.null(),
       });
-      if (!chosen.enabled) {
-        await bb.sdk.plugins.callRpc({
-          pluginId: "account-pool",
-          method: "account.enable",
-          input: { id: chosen.id },
-          outputSchema: z.any(),
-        });
-      }
       return spisok();
     },
   });
@@ -186,7 +122,8 @@ export default function register(bb: BbPluginApi) {
           item.providerId === "codex" ? "codex" : "claude",
           usage.accountEmail,
         );
-        const end = period(entry);
+        const isCodex = item.providerId === "codex";
+        const end = periodLabel(entry);
         // The plan the provider reports now beats the pool's cached label.
         const livePlan = typeof entry?.plan === "string" ? entry.plan : null;
         return {
@@ -197,7 +134,7 @@ export default function register(bb: BbPluginApi) {
             planLabel: [
               livePlan ?? usage.planLabel ?? usage.plan?.id,
               end ?? "срок уточняется",
-              resets(entry),
+              isCodex ? resetsLabel(entry) : null,
             ]
               .filter(Boolean)
               // One fact per line; app.ts lets the label wrap on these breaks.

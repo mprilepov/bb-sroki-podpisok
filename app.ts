@@ -12,7 +12,6 @@ const CSS = `
 [data-sroki-glavnaya="net"]{opacity:.55;border:1px solid currentColor;background:transparent;cursor:pointer}
 [data-sroki-glavnaya="net"]:hover{opacity:1}
 [data-sroki-glavnaya="zhdu"]{opacity:.55;border:1px solid currentColor;background:transparent}
-[data-sroki-hide]{display:none!important}
 `;
 
 const SOURCE_LABEL = "Account Pooler · подписки";
@@ -21,23 +20,20 @@ function markChips(root: ParentNode) {
   root.querySelectorAll("span").forEach((span) => {
     const text = span.textContent ?? "";
     if (span.hasAttribute(MARK) || !text.includes("\n")) return;
-    if (!/оплачено до|срок уточняется|сбросов:|оплата не прошла|подписка отменена/.test(text)) return;
+    if (!/оплачено до|срок уточняется|сбросов:|о сбросах|оплата не прошла|подписка отменена/i.test(text)) return;
     span.setAttribute(MARK, "");
     span.parentElement?.setAttribute(MARK + "-row", "");
   });
 }
 
-// В выборе источника три пункта (машина, Account Pooler и
-// наш «· подписки») — показываем один, наш: он полнее, остальное дубль.
-function hideOtherSources(root: ParentNode) {
-  root.querySelectorAll<HTMLElement>('[role="menu"]').forEach((menu) => {
-    const items = [...menu.querySelectorAll<HTMLElement>('[role^="menuitem"]')];
-    const ours = items.find((i) => (i.textContent ?? "").trim() === SOURCE_LABEL);
-    if (!ours) return;
-    for (const item of items) {
-      if (item !== ours && !item.hasAttribute("data-sroki-hide")) item.setAttribute("data-sroki-hide", "");
-    }
-  });
+// The buttons belong to this plugin's own source only. bb's machine view and
+// the stock Account Pooler view stay in the source menu untouched; the user
+// picks the source, the plugin never switches it.
+function ourSourceSelected() {
+  const trigger = [...document.querySelectorAll<HTMLElement>("button[aria-label]")].find((b) =>
+    (b.getAttribute("aria-label") ?? "").startsWith("Usage machine:"),
+  );
+  return (trigger?.getAttribute("aria-label") ?? "").endsWith(SOURCE_LABEL);
 }
 
 type Account = {
@@ -61,14 +57,6 @@ async function rpc(method: string, input: object): Promise<Account[]> {
 }
 
 export default definePluginApp((app) => {
-  app.contentScripts.register({
-    id: "show-paid-periods",
-    mount() {
-      // Всегда держим выбранным наш источник: два других пункта скрыты.
-      localStorage.setItem("bb.bb--provider-usage.selected-machine.v1", "source:sroki-podpisok");
-      localStorage.setItem("bb.sroki-podpisok.source-selected.v1", "1");
-    },
-  });
   app.contentScripts.register({
     id: "multiline-plan-label",
     mount({ signal }) {
@@ -117,6 +105,10 @@ export default definePluginApp((app) => {
 
       const decorate = () => {
         if (!accounts) return;
+        if (!ourSourceSelected()) {
+          document.querySelectorAll("[data-sroki-glavnaya]").forEach((n) => n.remove());
+          return;
+        }
         const sections = [...document.querySelectorAll<HTMLElement>("section[aria-label]")].filter(
           (s) => s.querySelector(":scope > div > h3") !== null,
         );
@@ -126,12 +118,14 @@ export default definePluginApp((app) => {
           const h3 = section.querySelector<HTMLElement>(":scope > div > h3");
           if (!h3 || h3.parentElement?.querySelector("[data-sroki-glavnaya]")) return;
           const account = accountFor(section, titles[index], titles);
-          if (!account) return;
-          const siblings = accounts!.filter((a) => a.provider === account.provider);
+          // A switched-off account gets no button: turning accounts on stays
+          // in Account Pooler's own settings.
+          if (!account || !account.enabled) return;
+          const siblings = accounts!.filter((a) => a.provider === account.provider && a.enabled);
           if (siblings.length < 2) return;
           const tag = document.createElement(account.glavnaya ? "span" : "button");
           tag.setAttribute("data-sroki-glavnaya", account.glavnaya ? "da" : "net");
-          tag.textContent = account.glavnaya ? "★ главная" : "сделать главной";
+          tag.textContent = account.glavnaya ? "★ главная" : "Сделать главной";
           if (!account.glavnaya) {
             (tag as HTMLButtonElement).type = "button";
             tag.title = "Ставит эту подписку первой: новые запросы пойдут через неё";
@@ -163,7 +157,6 @@ export default definePluginApp((app) => {
 
       const tick = () => {
         markChips(document);
-        hideOtherSources(document);
         const panelOpen = document.querySelector("section[aria-label] > div > h3") !== null;
         if (panelOpen && (accounts === null || Date.now() - loadedAt > 30_000)) load();
         decorate();
@@ -183,7 +176,6 @@ export default definePluginApp((app) => {
         observer.disconnect();
         style.remove();
         document.querySelectorAll("[data-sroki-glavnaya]").forEach((n) => n.remove());
-        document.querySelectorAll("[data-sroki-hide]").forEach((n) => n.removeAttribute("data-sroki-hide"));
       };
     },
   });

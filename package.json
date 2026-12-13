@@ -2,7 +2,7 @@
   "name": "bb-plugin-sroki-podpisok",
   "private": true,
   "type": "module",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Сроки оплаты, тарифы и кнопка «сделать главной» для Account Pooler в bb",
   "engines": {
     "bb": ">=0.50.1",
@@ -30,5 +30,8 @@
   "repository": {
     "type": "git",
     "url": "https://github.com/mprilepov/bb-sroki-podpisok"
+  },
+  "scripts": {
+    "test": "python3 -m unittest discover -s tests -p 'test_*.py' && node --experimental-strip-types --no-warnings --test tests/labels.test.ts"
   }
 }
