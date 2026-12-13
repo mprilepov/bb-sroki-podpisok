@@ -1,0 +1,34 @@
+{
+  "name": "bb-plugin-sroki-podpisok",
+  "private": true,
+  "type": "module",
+  "version": "0.2.0",
+  "description": "Сроки оплаты, тарифы и кнопка «сделать главной» для Account Pooler в bb",
+  "engines": {
+    "bb": ">=0.50.1",
+    "bbPluginSdk": ">=0.6.86"
+  },
+  "bb": {
+    "name": "Сроки подписок",
+    "description": "Срок оплаты и лимиты каждого аккаунта пула",
+    "server": "./server.ts",
+    "branding": {
+      "icon": "Calendar"
+    },
+    "app": "./app.ts"
+  },
+  "dependencies": {
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.157"
+  },
+  "keywords": [
+    "bb-plugin"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mprilepov/bb-sroki-podpisok"
+  }
+}

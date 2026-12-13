@@ -1,0 +1,127 @@
+"""Emit subscription evidence from the local Account Pooler."""
+import base64
+import json
+import os
+import subprocess
+import sys
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+from uuid import UUID
+
+AUTH_CLAIM = "https://api.openai.com/auth"
+# bb moved the pool's logins from secrets/ to files/ on 03.12.2026; read either.
+POOL_DIR = Path.home() / ".bb/plugins/account-pool"
+
+
+def credentials_for(account):
+    name = f"account-{UUID(account['id'])}.json"
+    for sub in ("files/accounts", "secrets/accounts"):
+        path = POOL_DIR / sub / name
+        if path.exists():
+            return json.loads(path.read_text())
+    raise OSError("нет входа пула для аккаунта")
+
+
+def chatgpt_get(credentials, account, path):
+    req = urllib.request.Request("https://chatgpt.com/backend-api" + path, headers={
+        "Authorization": "Bearer " + credentials["accessToken"],
+        "ChatGPT-Account-Id": account["codexAccountId"],
+        "User-Agent": "codex_cli_rs/0.0", "originator": "codex_cli_rs"})
+    return json.load(urllib.request.urlopen(req, timeout=20))
+
+
+def codex_resets(credentials, account):
+    """Free limit resets OpenAI granted, with their own expiry (read-only)."""
+    try:
+        data = chatgpt_get(credentials, account, "/wham/rate-limit-reset-credits")
+        now = datetime.now(timezone.utc)
+        items = []
+        for credit in data.get("credits") or []:
+            expires = datetime.fromisoformat(credit["expires_at"].replace("Z", "+00:00"))
+            if credit.get("status") == "available" and credit.get("is_supported_by_plan", True) and expires > now:
+                items.append(expires.isoformat())
+        return {"resets": sorted(items), "resetsCheckedAt": now.isoformat()}
+    except Exception:
+        return {}
+
+
+def codex_entitlement(credentials, account):
+    """Live paid period from OpenAI; the login's id_token claim goes stale."""
+    try:
+        data = chatgpt_get(credentials, account, "/accounts/check/v4-2023-04-27")
+        ent = data["accounts"][account["codexAccountId"]]["entitlement"]
+        if not ent.get("has_active_subscription"):
+            return {"paidUntil": None, "note": "Подписка OpenAI не активна",
+                    "checkedAt": datetime.now(timezone.utc).isoformat()}
+        until = datetime.fromisoformat(ent["expires_at"].replace("Z", "+00:00"))
+        return {"paidUntil": until.date().isoformat(),
+                "checkedAt": datetime.now(timezone.utc).isoformat(),
+                "note": "Срок подписки по данным OpenAI"
+                        + ("" if ent.get("cancels_at") is None else ", продление отменено")}
+    except Exception:
+        return None
+
+
+def claude_status(account):
+    """Subscription status straight from Anthropic: active, past_due, canceled..."""
+    try:
+        token = credentials_for(account)["accessToken"]
+        req = urllib.request.Request("https://api.anthropic.com/api/oauth/profile", headers={
+            "Authorization": "Bearer " + token, "anthropic-beta": "oauth-2025-04-20"})
+        profile = json.load(urllib.request.urlopen(req, timeout=20))
+        if profile["account"]["email"].casefold() != account["email"].casefold():
+            return {}
+        org = profile["organization"]
+        plan = org.get("plan_display_name") or {
+            "claude_pro": "Pro", "claude_max": "Max"}.get(org.get("organization_type"))
+        return {"status": org.get("subscription_status"), "plan": plan}
+    except Exception:
+        return {}
+
+
+def subscription_record(account):
+    email = account["email"].casefold()
+    missing = {"paidUntil": None, "checkedAt": None, "note": "Дата уточняется"}
+    if account["provider"] != "codex":
+        return {**missing, **claude_status(account)}
+    try:
+        credentials = credentials_for(account)
+    except (OSError, ValueError, KeyError):
+        return missing
+    resets = codex_resets(credentials, account)
+    live = codex_entitlement(credentials, account)
+    if live is not None:
+        return {**live, **resets}
+    missing = {**missing, **resets}
+    try:
+        payload = credentials["idToken"].split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        auth = claims[AUTH_CLAIM]
+        if claims["email"].casefold() != email or auth["chatgpt_account_id"] != account["codexAccountId"]:
+            return missing
+        until = datetime.fromisoformat(auth["chatgpt_subscription_active_until"].replace("Z", "+00:00"))
+        checked = datetime.fromisoformat(auth["chatgpt_subscription_last_checked"].replace("Z", "+00:00"))
+        now = datetime.now(timezone.utc)
+        if not checked <= now < until:
+            return {**missing, "checkedAt": checked.isoformat()}
+        return {"paidUntil": until.date().isoformat(), "checkedAt": checked.isoformat(),
+                "note": "Срок подписки по данным OpenAI"}
+    except (OSError, ValueError, KeyError, AttributeError, IndexError, TypeError):
+        return missing
+
+
+def main():
+    result = subprocess.run([os.getenv("BB_CLI") or "bb", "pool", "account", "list", "--json"],
+                            capture_output=True, timeout=30, check=True)
+    accounts = json.loads(result.stdout)["accounts"]
+    output = {f"{a['provider']}:{a['email'].casefold()}": subscription_record(a)
+              for a in accounts if a.get("email")}
+    print(json.dumps(output, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        sys.exit("Не удалось получить список аккаунтов пула")
