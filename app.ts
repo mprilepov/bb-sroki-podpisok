@@ -1,29 +1,89 @@
 import { definePluginApp } from "@get-bb/plugin-sdk/app";
 
-// Our plan label carries one fact per line ("\n"). The usage panel renders it
-// as a one-line chip in a fixed-height row, so mark those chips and let them
-// drop under the email and wrap.
+// Keep React's sections in place so their quota buttons stay interactive.
 const MARK = "data-sroki-podpisok";
 const CSS = `
-[${MARK}-row]{height:auto!important;flex-wrap:wrap!important;row-gap:4px;padding-bottom:2px}
-[${MARK}]{white-space:pre-line!important;line-height:1.35!important;flex-basis:100%;width:fit-content;max-width:100%;padding:3px 6px!important}
-[data-sroki-glavnaya]{flex-shrink:0;font-size:11px;line-height:1;border-radius:4px;padding:3px 6px;white-space:nowrap}
-[data-sroki-glavnaya="da"]{background:rgba(217,119,87,.18);color:rgb(190,95,60);font-weight:600}
-[data-sroki-glavnaya="net"]{opacity:.55;border:1px solid currentColor;background:transparent;cursor:pointer}
-[data-sroki-glavnaya="net"]:hover{opacity:1}
-[data-sroki-glavnaya="zhdu"]{opacity:.55;border:1px solid currentColor;background:transparent}
+[data-sroki-grid]{row-gap:9px!important}
+[data-sroki-grid]>div.grid-cols-subgrid{display:contents}
+[data-sroki-grid] section{border-top:1px solid var(--sidebar-border,currentColor);padding-top:7px;row-gap:0}
+[data-sroki-grid] section>button .bg-primary{background:#528479}
+[data-sroki-grid] section>button .h-1{height:5px}
+[data-sroki-heading]{font-size:0!important;margin:0!important}
+[data-sroki-heading]::after{content:"Подписки";font-size:13px;font-weight:600;line-height:2;color:var(--sidebar-foreground)}
+[${MARK}-row]{height:auto!important;flex-wrap:wrap!important;row-gap:1px;padding-bottom:3px}
+[${MARK}]{display:none}
+[data-sroki-info]{flex:0 0 100%;font-size:11px;line-height:1.45;color:var(--subtle-foreground);white-space:pre-line;overflow-wrap:anywhere;min-width:0}
+[data-sroki-soon]{color:light-dark(#995a00,#ffc674)}
+[data-sroki-glavnaya]{flex-shrink:0;font-size:11px;line-height:1;color:light-dark(#ae502b,#efa37d);font-weight:600;white-space:nowrap}
+button[data-sroki-glavnaya]{background:transparent;cursor:pointer;font-size:18px;width:24px;height:21px}
+button[data-sroki-glavnaya]:hover{background:rgba(217,119,87,.14);border-radius:6px}
+[data-sroki-glavnaya="zhdu"]{opacity:.55}
+[data-sroki-toggle]{grid-column:1/-1;order:1;text-align:left;padding:9px 0 4px;border-top:1px solid var(--sidebar-border);font-size:12px;font-weight:500;cursor:pointer}
+[data-sroki-toggle]::before{content:"▸";display:inline-block;width:15px}
+[data-sroki-toggle][aria-expanded=true]::before{content:"▾"}
+[data-sroki-grid] [data-sroki-cancelled]{order:2}
+[data-sroki-grid]:has(>[data-sroki-toggle][aria-expanded=false]) [data-sroki-cancelled]{display:none!important}
 `;
 
 const SOURCE_LABEL = "Account Pooler · подписки";
 
 function markChips(root: ParentNode) {
-  root.querySelectorAll("span").forEach((span) => {
-    const text = span.textContent ?? "";
-    if (span.hasAttribute(MARK) || !text.includes("\n")) return;
-    if (!/оплачено до|срок уточняется|сбросов:|о сбросах|оплата не прошла|подписка отменена/i.test(text)) return;
-    span.setAttribute(MARK, "");
-    span.parentElement?.setAttribute(MARK + "-row", "");
-  });
+  for (const grid of root.querySelectorAll<HTMLElement>('[role="tabpanel"] > div.grid:has(section.grid-cols-subgrid > div > h3[title])')) {
+    const sections = grid.querySelectorAll<HTMLElement>("section[aria-label]");
+    let count = 0;
+    let marked = false;
+    for (const section of sections) {
+      const row = section.querySelector<HTMLElement>(":scope > div:has(>h3[title])");
+      if (!row) continue;
+      const chip = row.querySelector<HTMLElement>(":scope > h3 ~ span:not([data-sroki-glavnaya]):not([data-sroki-info])");
+      const text = chip?.textContent ?? "";
+      const cancelled = text.includes("подписка отменена");
+      section.toggleAttribute("data-sroki-cancelled", cancelled);
+      if (cancelled) count++;
+      let info = row.querySelector<HTMLElement>("[data-sroki-info]");
+      const valid = /оплачено до|срок уточняется|сбросов:|оплата не прошла|подписка отменена|статус подписки/.test(text);
+      row.toggleAttribute(MARK+"-row", valid);
+      chip?.toggleAttribute(MARK, valid);
+      if (!valid) {
+        info?.remove();
+        continue;
+      }
+      marked = true;
+      if (info?.title === text) continue;
+      if (!info) {
+        info = document.createElement("span");
+        info.setAttribute("data-sroki-info", "");
+        row.append(info);
+      }
+      info.title = text;
+      const parts = text.split("\n");
+      const plan = parts[1] && !/^(Сбросов:|Данные о сбросах)/i.test(parts[1]) ? parts.shift() : "";
+      const status = parts.shift() ?? "";
+      const date = document.createElement("span");
+      date.toggleAttribute("data-sroki-soon", status.startsWith("🟡"));
+      date.textContent = status.replace(/^🟡 |^⛔ (?=подписка отменена)/, "");
+      info.replaceChildren(plan ? plan+" · " : "", date, ...parts.map(part=>"\n"+part));
+    }
+    grid.toggleAttribute("data-sroki-grid", marked);
+    const heading = grid.parentElement?.querySelector(":scope > p");
+    if (heading?.textContent?.trim() === "Quota used") heading.toggleAttribute("data-sroki-heading",marked);
+    let toggle = grid.querySelector<HTMLButtonElement>(":scope > [data-sroki-toggle]");
+    if (!count) {
+      toggle?.remove();
+      continue;
+    }
+    if (!toggle) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.setAttribute("data-sroki-toggle", "");
+      button.setAttribute("aria-expanded", "false");
+      button.onclick = () => button.setAttribute("aria-expanded", String(button.getAttribute("aria-expanded") !== "true"));
+      grid.append(button);
+      toggle = button;
+    }
+    const label = "Отменённые · "+count;
+    if (toggle.textContent !== label) toggle.textContent = label;
+  }
 }
 
 // The buttons belong to this plugin's own source only. bb's machine view and
@@ -104,7 +164,7 @@ export default definePluginApp((app) => {
       };
 
       const decorate = () => {
-        if (!accounts) return;
+        if (!accounts || signal.aborted) return;
         if (!ourSourceSelected()) {
           document.querySelectorAll("[data-sroki-glavnaya]").forEach((n) => n.remove());
           return;
@@ -125,17 +185,18 @@ export default definePluginApp((app) => {
           if (siblings.length < 2) return;
           const tag = document.createElement(account.glavnaya ? "span" : "button");
           tag.setAttribute("data-sroki-glavnaya", account.glavnaya ? "da" : "net");
-          tag.textContent = account.glavnaya ? "★ главная" : "Сделать главной";
+          tag.textContent = account.glavnaya ? "★ Главная" : "☆";
           if (!account.glavnaya) {
             (tag as HTMLButtonElement).type = "button";
-            tag.title = "Ставит эту подписку первой: новые запросы пойдут через неё";
+            tag.setAttribute("aria-label", "Сделать главной "+titles[index]);
+            tag.title = "Сделать главной. Ставит эту подписку первой: новые запросы пойдут через неё";
             tag.addEventListener("click", (event) => {
               event.preventDefault();
               event.stopPropagation();
               if (busy) return;
               busy = true;
               tag.setAttribute("data-sroki-glavnaya", "zhdu");
-              tag.textContent = "переключаю…";
+              tag.textContent = "…";
               rpc("glavnaya.sdelat", { accountId: account.id })
                 .then((list) => {
                   accounts = list;
@@ -155,7 +216,18 @@ export default definePluginApp((app) => {
         });
       };
 
+      const clearPanel = () => {
+        document.querySelectorAll("[data-sroki-info],[data-sroki-toggle],[data-sroki-glavnaya]").forEach(n => n.remove());
+        for (const attr of [MARK, MARK+"-row", "data-sroki-grid", "data-sroki-heading", "data-sroki-cancelled"]) {
+          document.querySelectorAll("["+attr+"]").forEach(n => n.removeAttribute(attr));
+        }
+      };
       const tick = () => {
+        if (signal.aborted) return;
+        if (!ourSourceSelected()) {
+          if (document.querySelector("[data-sroki-grid],[data-sroki-glavnaya]")) clearPanel();
+          return;
+        }
         markChips(document);
         const panelOpen = document.querySelector("section[aria-label] > div > h3") !== null;
         if (panelOpen && (accounts === null || Date.now() - loadedAt > 30_000)) load();
@@ -175,7 +247,7 @@ export default definePluginApp((app) => {
       return () => {
         observer.disconnect();
         style.remove();
-        document.querySelectorAll("[data-sroki-glavnaya]").forEach((n) => n.remove());
+        clearPanel();
       };
     },
   });

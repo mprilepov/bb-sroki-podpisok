@@ -2,7 +2,7 @@
   "name": "bb-plugin-sroki-podpisok",
   "private": true,
   "type": "module",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Сроки оплаты, тарифы и кнопка «сделать главной» для Account Pooler в bb",
   "engines": {
     "bb": ">=0.50.1",
